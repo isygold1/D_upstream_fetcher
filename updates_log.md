@@ -1,5 +1,7 @@
 # Emulation Dependency Updates Log
 
+- **The412Banner/Bannerlator** (GitHub) | Tag: `3.3.1` | *2026-12-01 22:09:13* | [View Release](https://github.com/The412Banner/Bannerlator/releases/tag/3.3.1)
+
 - **The412Banner/Bannerlator** (GitHub) | Tag: `3.3.0` | *2026-11-29 21:34:14* | [View Release](https://github.com/The412Banner/Bannerlator/releases/tag/3.3.0)
 
 - **doitsujin/dxvk** (GitHub) | Tag: `v3.2` | *2026-11-26 16:01:07* | [View Release](https://github.com/doitsujin/dxvk/releases/tag/v3.2)
