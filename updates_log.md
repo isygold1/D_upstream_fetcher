@@ -1,5 +1,7 @@
 # Emulation Dependency Updates Log
 
+- **The412Banner/Bannerlator** (GitHub) | Tag: `3.4.0` | *2026-12-15 21:36:24* | [View Release](https://github.com/The412Banner/Bannerlator/releases/tag/3.4.0)
+
 - **Digger1955/dxvk-gplall** (GitHub) | Tag: `DXVK-ALL-2.6.10-1` | *2026-12-15 03:25:41* | [View Release](https://github.com/Digger1955/dxvk-all/releases/tag/DXVK-ALL-2.6.10-1)
 
 - **The412Banner/Bannerlator** (GitHub) | Tag: `3.3.2` | *2026-12-13 05:06:51* | [View Release](https://github.com/The412Banner/Bannerlator/releases/tag/3.3.2)
