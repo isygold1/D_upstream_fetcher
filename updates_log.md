@@ -1,5 +1,7 @@
 # Emulation Dependency Updates Log
 
+- **Ph42oN/dxvk-gplasync** (GitLab) | Tag: `v3.2.1-1` | *2026-12-19 11:24:07.189* | [View Release](https://gitlab.com/Ph42oN/dxvk-gplasync/-/releases/v3.2.1-1)
+
 - **The412Banner/Bannerlator** (GitHub) | Tag: `3.4.1` | *2026-12-17 15:08:39* | [View Release](https://github.com/The412Banner/Bannerlator/releases/tag/3.4.1)
 
 - **The412Banner/Bannerlator** (GitHub) | Tag: `3.4.0` | *2026-12-15 21:36:24* | [View Release](https://github.com/The412Banner/Bannerlator/releases/tag/3.4.0)
