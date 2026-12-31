@@ -166,7 +166,6 @@ def fetch_with_retry(
         try:
             resp = session.get(url, timeout=15)
             if resp.status_code == 200:
-            log.info("Telegram notification sent successfully")
                 return resp
             if 500 <= resp.status_code < 600 and attempt < retries:
                 log.warning("HTTP %s for %s, retrying in %.1fs...", resp.status_code, url, backoff)
@@ -344,6 +343,7 @@ def send_telegram(message: str) -> bool:
         log.info("Telegram not configured — skipping notification")
         return False
 
+    log.info("Sending Telegram notification (%d chars)...", len(message))
     url = f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendMessage"
 
     def try_send(parse_mode: Optional[str]) -> requests.Response:
