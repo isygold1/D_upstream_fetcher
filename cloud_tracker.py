@@ -1,87 +1,251 @@
+#!/usr/bin/env python3
+"""
+Emulation Dependency Tracker v2
+Tracks upstream releases for DXVK and related forks across GitHub/GitLab.
+Posts grouped digests to Telegram with LLM-generated TL;DRs.
+"""
+
+from __future__ import annotations
+
 import os
 import json
 import time
-import requests
+import logging
+import textwrap
+from dataclasses import dataclass, field, asdict
 from datetime import datetime
+from pathlib import Path
+from typing import Optional
+from enum import Enum
 
-# GitHub-hosted repos (uses GitHub Releases API)
-GITHUB_REPOS = [
-    "doitsujin/dxvk",
-    "isygold/vegas-releases",
-    "The412Banner/Bannerlator",
-    "Digger1955/dxvk-gplall",           # Async + Low Latency + GPL combo fork
-    "netborg-afps/dxvk-low-latency",    # Frame pacing / low-latency fork
-    "NVIDIAGameWorks/dxvk-remix",       # RTX Remix fork
-    "pythonlover02/DXVK-Sarek",         # Mali/mobile-adjacent fork
+import requests
+
+# ──────────────────────────────────────────────────────────────────────
+# Configuration
+# ──────────────────────────────────────────────────────────────────────
+
+class Platform(Enum):
+    GITHUB = "GitHub"
+    GITLAB = "GitLab"
+
+
+@dataclass(frozen=True)
+class TrackedRepo:
+    """A single repository to track."""
+    owner: str
+    name: str
+    platform: Platform = Platform.GITHUB
+
+    @property
+    def full_name(self) -> str:
+        return f"{self.owner}/{self.name}"
+
+    @property
+    def api_url(self) -> str:
+        if self.platform == Platform.GITHUB:
+            return f"https://api.github.com/repos/{self.full_name}/releases"
+        return f"https://gitlab.com/api/v4/projects/{self.full_name.replace('/', '%2F')}/releases"
+
+    @property
+    def web_url(self) -> str:
+        if self.platform == Platform.GITHUB:
+            return f"https://github.com/{self.full_name}/releases"
+        return f"https://gitlab.com/{self.full_name}/-/releases"
+
+
+@dataclass
+class Release:
+    """Normalized release data."""
+    tag: str
+    title: str
+    published_at: str
+    url: str
+    body: Optional[str] = None
+
+    @property
+    def short_date(self) -> str:
+        return self.published_at.split(" ")[0] if self.published_at else "unknown"
+
+
+@dataclass
+class RepoUpdate:
+    """Collected updates for one repository in this run."""
+    repo: TrackedRepo
+    releases: list[Release] = field(default_factory=list)  # chronological (oldest → newest)
+
+    @property
+    def latest(self) -> Release:
+        return self.releases[-1]
+
+    @property
+    def backlog(self) -> list[Release]:
+        return self.releases[:-1]
+
+
+# ──────────────────────────────────────────────────────────────────────
+# Repositories to track (edit here or load from config file)
+# ──────────────────────────────────────────────────────────────────────
+
+DEFAULT_REPOS = [
+    TrackedRepo("doitsujin", "dxvk"),
+    TrackedRepo("isygold", "vegas-releases"),
+    TrackedRepo("The412Banner", "Bannerlator"),
+    TrackedRepo("Digger1955", "dxvk-gplall"),
+    TrackedRepo("netborg-afps", "dxvk-low-latency"),
+    TrackedRepo("NVIDIAGameWorks", "dxvk-remix"),
+    TrackedRepo("pythonlover02", "DXVK-Sarek"),
+    TrackedRepo("Ph42oN", "dxvk-gplasync", Platform.GITLAB),
 ]
 
-# GitLab-hosted repos (uses GitLab Releases API — different platform, different endpoint)
-GITLAB_REPOS = [
-    "Ph42oN/dxvk-gplasync",
-]
+# ──────────────────────────────────────────────────────────────────────
+# State & Logging
+# ──────────────────────────────────────────────────────────────────────
 
-LOG_FILE = "updates_log.md"
-STATE_FILE = "tracked_state.json"
+STATE_FILE = Path("tracked_state.json")
+LOG_FILE = Path("updates_log.md")
 
-GH_TOKEN = os.getenv("GH_TOKEN")
-TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
-TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)-8s | %(message)s",
+    datefmt="%H:%M:%S",
+)
+log = logging.getLogger(__name__)
 
 
-def load_state():
-    """State is {repo: latest_seen_tag}. Robust — no string parsing of markdown."""
-    if not os.path.exists(STATE_FILE):
+def load_state() -> dict[str, str]:
+    """Returns {repo_full_name: latest_seen_tag}."""
+    if not STATE_FILE.exists():
         return {}
-    with open(STATE_FILE, "r") as f:
+    try:
+        return json.loads(STATE_FILE.read_text())
+    except json.JSONDecodeError:
+        log.warning("State file corrupted, starting fresh")
+        return {}
+
+
+def save_state(state: dict[str, str]) -> None:
+    STATE_FILE.write_text(json.dumps(state, indent=2))
+
+
+def prepend_log(entries: list[str]) -> None:
+    header = "# Emulation Dependency Updates Log\n\n"
+    old = LOG_FILE.read_text() if LOG_FILE.exists() else ""
+    if old.startswith(header):
+        old = old[len(header):]
+    LOG_FILE.write_text(header + "\n".join(entries) + "\n\n" + old)
+
+
+# ──────────────────────────────────────────────────────────────────────
+# HTTP Helpers
+# ──────────────────────────────────────────────────────────────────────
+
+class APIError(Exception):
+    def __init__(self, message: str, status_code: Optional[int] = None):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def make_session() -> requests.Session:
+    s = requests.Session()
+    s.headers.update({"Accept": "application/vnd.github.v3+json"})
+    gh_token = os.getenv("GH_TOKEN")
+    if gh_token:
+        s.headers["Authorization"] = f"token {gh_token}"
+    return s
+
+
+def fetch_with_retry(
+    session: requests.Session,
+    url: str,
+    *,
+    retries: int = 2,
+    backoff: float = 2.0,
+) -> requests.Response:
+    last_exc = None
+    for attempt in range(retries + 1):
         try:
-            return json.load(f)
-        except json.JSONDecodeError:
-            return {}
+            resp = session.get(url, timeout=15)
+            if resp.status_code == 200:
+                return resp
+            if 500 <= resp.status_code < 600 and attempt < retries:
+                log.warning("HTTP %s for %s, retrying in %.1fs...", resp.status_code, url, backoff)
+                time.sleep(backoff)
+                continue
+            raise APIError(f"HTTP {resp.status_code}", resp.status_code)
+        except requests.RequestException as e:
+            last_exc = e
+            if attempt < retries:
+                time.sleep(backoff)
+    raise APIError(f"Request failed after {retries + 1} attempts: {last_exc}")
 
 
-def save_state(state):
-    with open(STATE_FILE, "w") as f:
-        json.dump(state, f, indent=2)
+# ──────────────────────────────────────────────────────────────────────
+# Release Fetching
+# ──────────────────────────────────────────────────────────────────────
 
+def fetch_github_releases(session: requests.Session, repo: TrackedRepo) -> list[Release]:
+    resp = fetch_with_retry(session, repo.api_url)
+    data = resp.json()
+    releases = []
+    for r in data:
+        releases.append(Release(
+            tag=r.get("tag_name", ""),
+            title=r.get("name") or r.get("tag_name", ""),
+            published_at=(r.get("published_at") or "").replace("T", " ").replace("Z", ""),
+            url=r.get("html_url", ""),
+            body=r.get("body"),
+        ))
+    return releases
+
+
+def fetch_gitlab_releases(session: requests.Session, repo: TrackedRepo) -> list[Release]:
+    resp = fetch_with_retry(session, repo.api_url)
+    data = resp.json()
+    releases = []
+    for r in data:
+        tag = r.get("tag_name", "")
+        releases.append(Release(
+            tag=tag,
+            title=r.get("name") or tag,
+            published_at=(r.get("released_at") or "").replace("T", " ").replace("Z", ""),
+            url=f"https://gitlab.com/{repo.full_name}/-/releases/{tag}",
+            body=r.get("description"),
+        ))
+    return releases
+
+
+def fetch_releases(session: requests.Session, repo: TrackedRepo) -> list[Release]:
+    try:
+        if repo.platform == Platform.GITHUB:
+            return fetch_github_releases(session, repo)
+        return fetch_gitlab_releases(session, repo)
+    except APIError as e:
+        log.error("Failed to fetch %s: %s", repo.full_name, e)
+        return []
+
+
+# ──────────────────────────────────────────────────────────────────────
+# LLM Summary (Groq)
+# ──────────────────────────────────────────────────────────────────────
 
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
+GROQ_MAX_TOKENS = int(os.getenv("GROQ_MAX_TOKENS", "300"))
+GROQ_TIMEOUT = int(os.getenv("GROQ_TIMEOUT", "25"))
 
 
-def format_notes(body, max_len=200):
-    """Reformat release notes for Telegram while PRESERVING structure —
-    headers, bullets, and line breaks stay intact instead of being flattened
-    into one paragraph. This is the source of truth; never edited for tone."""
-    if not body:
-        return "_(no release notes provided)_"
-    lines = []
-    for raw_line in body.strip().splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        # Headers -> simple bold-style line
-        if line.startswith("#"):
-            line = "▪ " + line.lstrip("#").strip()
-        # Bullets -> consistent bullet char
-        elif line.startswith(("- ", "* ")):
-            line = "• " + line[2:].strip()
-        # Strip characters that break Telegram Markdown parsing
-        for token in ["**", "__", "`", "_", "[", "]", "(", ")"]:
-            line = line.replace(token, "")
-        lines.append(line)
-
-    text = "\n".join(lines)
-    if len(text) > max_len:
-        text = text[:max_len].rsplit("\n", 1)[0] + "\n…"
-    return text
-
-
-def llm_takeaway(repo, title, tag, body):
-    """Ask a Groq-hosted model for a short 'what this means' line, clearly
-    separate from the raw notes above so nothing here is ever mistaken for
-    the actual changelog. Returns None if no API key is set or the call
-    fails — the digest still works fine without this."""
+def llm_summarize(repo_name: str, title: str, tag: str, body: Optional[str]) -> Optional[str]:
+    """Returns a 1-2 sentence developer-focused TL;DR, or None on failure."""
     if not GROQ_API_KEY or not body:
         return None
+
+    prompt = (
+        f"Release notes for {repo_name} {tag} ({title}):\n\n{body[:4000]}\n\n"
+        "Write a concise TL;DR (1–2 sentences) a developer would jot in a changelog — "
+        "clear enough for someone skimming to understand what changed and why it matters. "
+        "No markdown. Only state what the notes actually say — do not infer or add anything."
+    )
+
     try:
         resp = requests.post(
             "https://api.groq.com/openai/v1/chat/completions",
@@ -90,239 +254,231 @@ def llm_takeaway(repo, title, tag, body):
                 "Content-Type": "application/json",
             },
             json={
-                "model": "openai/gpt-oss-20b",
-                "max_tokens": 120,
-                "messages": [{
-                    "role": "user",
-                    "content": (
-                        f"Release notes for {repo} {tag} ({title}):\n\n{body[:1500]}\n\n"
-                        "Write a short-to-medium TL;DR (1–2 sentences) a developer would "
-                        "jot in a changelog — clear enough for someone skimming to actually "
-                        "understand what changed and why it matters, without dumbing it down "
-                        "or adding marketing tone. No markdown. "
-                        "Only state what the notes actually say — do not infer or add "
-                        "anything not present."
-                    ),
-                }],
+                "model": GROQ_MODEL,
+                "max_tokens": GROQ_MAX_TOKENS,
+                "temperature": 0.2,
+                "messages": [{"role": "user", "content": prompt}],
             },
-            timeout=20,
+            timeout=GROQ_TIMEOUT,
         )
         if resp.status_code != 200:
-            print(f" - LLM summary failed for {repo}: HTTP {resp.status_code} {resp.text[:200]}")
+            log.warning("LLM summary failed for %s: HTTP %s", repo_name, resp.status_code)
             return None
-        data = resp.json()
-        return data["choices"][0]["message"]["content"].strip()
+        return resp.json()["choices"][0]["message"]["content"].strip()
     except Exception as e:
-        print(f" - LLM summary error for {repo}: {e}")
+        log.warning("LLM summary error for %s: %s", repo_name, e)
     return None
 
 
-def send_telegram(message):
-    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
-        print("Telegram not configured — skipping notification.")
-        return
-    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+# ──────────────────────────────────────────────────────────────────────
+# Telegram Formatting
+# ──────────────────────────────────────────────────────────────────────
 
-    # Try Markdown first for nicer formatting; release notes often contain
-    # stray _ * [ ` characters that break Telegram's parser, so fall back
-    # to plain text rather than silently dropping the notification.
-    payload = {
-        "chat_id": TELEGRAM_CHAT_ID,
-        "text": message,
-        "parse_mode": "Markdown",
-        "disable_web_page_preview": True,
-    }
-    try:
-        resp = requests.post(url, json=payload, timeout=15)
-        if resp.status_code == 400:
-            plain_payload = {
-                "chat_id": TELEGRAM_CHAT_ID,
-                "text": message,
-                "disable_web_page_preview": True,
-            }
-            resp = requests.post(url, json=plain_payload, timeout=15)
-        if resp.status_code != 200:
-            print(f"Telegram send failed: {resp.status_code} {resp.text}")
-    except Exception as e:
-        print(f"Telegram error: {e}")
+TG_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
+TG_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
+TG_MAX_LEN = 4096
 
 
-def prepend_log(new_entries):
-    old_content = ""
-    if os.path.exists(LOG_FILE):
-        with open(LOG_FILE, "r") as f:
-            old_content = f.read()
-    header = "# Emulation Dependency Updates Log\n\n"
-    if old_content.startswith(header):
-        old_content = old_content[len(header):]
-    with open(LOG_FILE, "w") as f:
-        f.write(header)
-        for entry in new_entries:
-            f.write(entry)
-        f.write("\n" + old_content)
+def format_notes(body: Optional[str], max_len: int = 800) -> str:
+    """Reformat release notes for Telegram while preserving structure."""
+    if not body:
+        return "_(no release notes provided)_"
 
-
-def fetch_github_releases(repo, retries=2):
-    """Returns a list of normalized release dicts, newest first, or None on failure.
-    Retries once on 5xx since GitHub's API occasionally throws transient 502/503s."""
-    headers = {"Accept": "application/vnd.github.v3+json"}
-    if GH_TOKEN:
-        headers["Authorization"] = f"token {GH_TOKEN}"
-    url = f"https://api.github.com/repos/{repo}/releases"
-
-    resp = None
-    for attempt in range(retries + 1):
-        resp = requests.get(url, headers=headers, timeout=15)
-        if resp.status_code == 200:
-            break
-        if resp.status_code >= 500 and attempt < retries:
-            print(f" - {repo} (GitHub) HTTP {resp.status_code}, retrying...")
-            time.sleep(2)
+    lines = []
+    for raw in body.strip().splitlines():
+        line = raw.strip()
+        if not line:
             continue
-        break
+        if line.startswith("#"):
+            line = "▪ " + line.lstrip("#").strip()
+        elif line.startswith(("- ", "* ")):
+            line = "• " + line[2:].strip()
+        # Strip Markdown chars that break Telegram parsing
+        for ch in ["**", "__", "`", "_", "[", "]", "(", ")"]:
+            line = line.replace(ch, "")
+        lines.append(line)
 
-    if resp.status_code != 200:
-        print(f" - Failed to fetch {repo} (GitHub): HTTP {resp.status_code}")
-        return None
-    releases = resp.json()
-    normalized = []
-    for r in releases:
-        normalized.append({
-            "tag": r.get("tag_name"),
-            "title": r.get("name") or r.get("tag_name"),
-            "published_at": (r.get("published_at") or "").replace("T", " ").replace("Z", ""),
-            "url": r.get("html_url"),
-            "body": r.get("body"),
-        })
-    return normalized
+    text = "\n".join(lines)
+    if len(text) > max_len:
+        text = textwrap.shorten(text, max_len, placeholder="\n…")
+    return text
 
 
-def fetch_gitlab_releases(repo):
-    """GitLab uses a project path URL-encoded, and a different response shape than GitHub."""
-    project_path = repo.replace("/", "%2F")
-    url = f"https://gitlab.com/api/v4/projects/{project_path}/releases"
-    try:
-        resp = requests.get(url, timeout=15)
-    except Exception as e:
-        print(f" - Failed to fetch {repo} (GitLab): {e}")
-        return None
-    if resp.status_code != 200:
-        print(f" - Failed to fetch {repo} (GitLab): HTTP {resp.status_code}")
-        return None
-    releases = resp.json()
-    normalized = []
-    for r in releases:
-        web_url = f"https://gitlab.com/{repo}/-/releases/{r.get('tag_name')}"
-        normalized.append({
-            "tag": r.get("tag_name"),
-            "title": r.get("name") or r.get("tag_name"),
-            "published_at": (r.get("released_at") or "").replace("T", " ").replace("Z", ""),
-            "url": web_url,
-            "body": r.get("description"),
-        })
-    return normalized
+def build_digest(updates: list[RepoUpdate]) -> str:
+    """Build one grouped Telegram message per run."""
+    ts = datetime.now().strftime("%Y-%m-%d %H:%M")
+    divider = "─" * 28
+    sections = [f"📦 *Dependency Tracker*\n{ts}", divider]
 
+    for u in updates:
+        repo = u.repo
+        latest = u.latest
+        backlog = u.backlog
 
-def process_repo(repo, releases, state, new_entries, repo_updates, platform_label):
-    if not releases:
-        return
-    last_seen_tag = state.get(repo)
-    fresh = []
-    for release in releases[:5]:
-        if release["tag"] == last_seen_tag:
-            break
-        fresh.append(release)
-
-    if not fresh:
-        print(f" - {repo} up to date at {last_seen_tag}")
-        return
-
-    fresh_chronological = list(reversed(fresh))
-    for release in fresh_chronological:
-        entry = f"- **{repo}** ({platform_label}) | Tag: `{release['tag']}` | *{release['published_at']}* | [View Release]({release['url']})\n"
-        new_entries.append(entry)
-        print(f" 🆕 NEW: {repo} {release['tag']}")
-
-    repo_updates.append({
-        "repo": repo,
-        "platform": platform_label,
-        "releases": fresh_chronological,  # oldest to newest; last one is the latest
-    })
-
-    state[repo] = releases[0]["tag"]
-
-
-def build_digest(repo_updates):
-    """One clean, grouped message per run instead of one message per release.
-    Older backlog tags are shown as compact bullets; only the newest release
-    per repo gets its TL;DR + a trimmed raw-notes excerpt for spot-checking
-    exact technical details."""
-    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M")
-    divider = "─" * 24
-    sections = [f"📦 *Dependency Tracker*\n{timestamp}", divider]
-
-    for group in repo_updates:
-        repo = group["repo"]
-        platform = group["platform"]
-        releases = group["releases"]
-        latest = releases[-1]
-        backlog = releases[:-1]
-
-        lines = [f"🔹 *{repo}*  ·  {platform}"]
+        lines = [f"🔹 *{repo.full_name}*  ·  {repo.platform.value}"]
         if backlog:
-            lines.append(f"   ⏫ caught up: {backlog[0]['tag']} → {backlog[-1]['tag']} ({len(backlog)} versions)")
-        lines.append(f"   ✅ latest: `{latest['tag']}`")
+            lines.append(f"   ⏫ caught up: `{backlog[0].tag}` → `{backlog[-1].tag}` ({len(backlog)} versions)")
+        lines.append(f"   ✅ latest: `{latest.tag}`  ({latest.short_date})")
 
-        takeaway = llm_takeaway(repo, latest.get("title"), latest["tag"], latest.get("body"))
+        takeaway = llm_summarize(repo.full_name, latest.title, latest.tag, latest.body)
         if takeaway:
             lines.append(f"   📝 {takeaway}")
 
-        notes = format_notes(latest.get("body"))
-        if notes and notes != "_(no release notes provided)_":
+        notes = format_notes(latest.body)
+        if notes != "_(no release notes provided)_":
             lines.append("   📄 excerpt:")
-            for note_line in notes.splitlines():
-                lines.append(f"      {note_line}")
+            for nl in notes.splitlines():
+                lines.append(f"      {nl}")
 
-        lines.append(f"   🔗 {latest['url']}")
+        lines.append(f"   🔗 {latest.url}")
         sections.append("\n".join(lines))
         sections.append(divider)
 
     return "\n".join(sections[:-1])  # drop trailing divider
 
 
-def run_tracker():
+def send_telegram(message: str) -> bool:
+    if not TG_BOT_TOKEN or not TG_CHAT_ID:
+        log.info("Telegram not configured — skipping notification")
+        return False
+
+    url = f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendMessage"
+
+    def try_send(parse_mode: Optional[str]) -> requests.Response:
+        payload = {
+            "chat_id": TG_CHAT_ID,
+            "text": message,
+            "disable_web_page_preview": True,
+        }
+        if parse_mode:
+            payload["parse_mode"] = parse_mode
+        return requests.post(url, json=payload, timeout=15)
+
+    # Try Markdown first, fall back to plain text
+    for mode in ("Markdown", None):
+        resp = try_send(mode)
+        if resp.status_code == 200:
+            return True
+        if resp.status_code == 400 and mode == "Markdown":
+            continue  # retry without markdown
+        log.error("Telegram send failed: %s %s", resp.status_code, resp.text)
+    return False
+
+
+def send_digest_in_chunks(digest: str) -> None:
+    """Split digest if > TG_MAX_LEN, one repo per message."""
+    if len(digest) <= TG_MAX_LEN:
+        send_telegram(digest)
+        return
+
+    # Split by repo sections (divider-separated)
+    parts = digest.split("\n" + "─" * 28 + "\n")
+    header = parts[0] + "\n" + "─" * 28
+    for part in parts[1:]:
+        if not part.strip():
+            continue
+        chunk = header + "\n" + part
+        send_telegram(chunk)
+
+
+# ──────────────────────────────────────────────────────────────────────
+# Main Tracker Logic
+# ──────────────────────────────────────────────────────────────────────
+
+def process_repo(
+    repo: TrackedRepo,
+    releases: list[Release],
+    state: dict[str, str],
+) -> Optional[RepoUpdate]:
+    """Returns RepoUpdate if there are new releases, else None."""
+    if not releases:
+        log.info("No releases found for %s", repo.full_name)
+        return None
+
+    last_seen = state.get(repo.full_name)
+    fresh = []
+    for r in releases[:10]:  # look at most recent 10
+        if r.tag == last_seen:
+            break
+        fresh.append(r)
+
+    if not fresh:
+        log.info("%s up to date at %s", repo.full_name, last_seen or "∅")
+        return None
+
+    fresh_chronological = list(reversed(fresh))
+    update = RepoUpdate(repo=repo, releases=fresh_chronological)
+    state[repo.full_name] = releases[0].tag  # newest tag becomes latest seen
+
+    for r in fresh_chronological:
+        log.info("🆕 NEW: %s %s", repo.full_name, r.tag)
+
+    return update
+
+
+def run_tracker(repos: list[TrackedRepo] = DEFAULT_REPOS) -> None:
+    log.info("Starting ingestion run for %d repos...", len(repos))
+
     state = load_state()
-    new_entries = []
-    repo_updates = []
+    session = make_session()
+    all_updates: list[RepoUpdate] = []
+    log_entries: list[str] = []
 
-    for repo in GITHUB_REPOS:
-        releases = fetch_github_releases(repo)
-        process_repo(repo, releases, state, new_entries, repo_updates, "GitHub")
+    for repo in repos:
+        releases = fetch_releases(session, repo)
+        update = process_repo(repo, releases, state)
+        if update:
+            all_updates.append(update)
+            for r in update.releases:
+                log_entries.append(
+                    f"- **{repo.full_name}** ({repo.platform.value}) | "
+                    f"Tag: `{r.tag}` | *{r.published_at}* | [View Release]({r.url})"
+                )
 
-    for repo in GITLAB_REPOS:
-        releases = fetch_gitlab_releases(repo)
-        process_repo(repo, releases, state, new_entries, repo_updates, "GitLab")
+    if not all_updates:
+        log.info("No new updates found.")
+        return
 
-    if new_entries:
-        prepend_log(new_entries)
-        save_state(state)
+    prepend_log(log_entries)
+    save_state(state)
 
-        digest = build_digest(repo_updates)
-        if len(digest) > 3900:
-            # Telegram's hard cap is 4096 chars — split one section per message
-            # rather than truncating and losing repos off the bottom.
-            header = digest.split("\n", 1)[0]
-            for group in repo_updates:
-                chunk = build_digest([group]).replace(header, header, 1)
-                send_telegram(chunk)
-        else:
-            send_telegram(digest)
+    digest = build_digest(all_updates)
+    send_digest_in_chunks(digest)
 
-        print(f"Logged {len(new_entries)} new update(s).")
-    else:
-        print("No new updates found.")
+    log.info("Logged %d new update(s) across %d repo(s).", len(log_entries), len(all_updates))
+
+
+# ──────────────────────────────────────────────────────────────────────
+# CLI Entry Point
+# ──────────────────────────────────────────────────────────────────────
+
+def main() -> None:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Emulation Dependency Tracker")
+    parser.add_argument("--config", type=Path, help="JSON config file with repos list")
+    parser.add_argument("--dry-run", action="store_true", help="Fetch and log, but don't notify or persist")
+    parser.add_argument("--verbose", "-v", action="store_true", help="Debug logging")
+    args = parser.parse_args()
+
+    if args.verbose:
+        log.setLevel(logging.DEBUG)
+
+    repos = DEFAULT_REPOS
+    if args.config:
+        data = json.loads(args.config.read_text())
+        repos = [TrackedRepo(**r) for r in data]
+
+    if args.dry_run:
+        log.info("DRY RUN — fetching only")
+        session = make_session()
+        for repo in repos:
+            releases = fetch_releases(session, repo)
+            log.info("%s: %d releases (latest: %s)", repo.full_name, len(releases), releases[0].tag if releases else "none")
+        return
+
+    run_tracker(repos)
 
 
 if __name__ == "__main__":
-    print(f"[{datetime.now()}] Starting ingestion run...")
-    run_tracker()
+    main()
