@@ -11,6 +11,11 @@
 - **Digger1955/dxvk-gplall** (GitHub) | Tag: `DXVK-ALL-2.6.10-1` | *2026-12-15 03:25:41* | [View Release](https://github.com/Digger1955/dxvk-all/releases/tag/DXVK-ALL-2.6.10-1)
 
 - **doitsujin/dxvk** (GitHub) | Tag: `v3.2.1` | *2026-12-08 13:38:35* | [View Release](https://github.com/doitsujin/dxvk/releases/tag/v3.2.1)
+- **The412Banner/Bannerlator** (GitHub) | Tag: `3.5.0-pre1` | *2026-12-22 01:28:28* | [View Release](https://github.com/The412Banner/Bannerlator/releases/tag/3.5.0-pre1)
+- **The412Banner/Bannerlator** (GitHub) | Tag: `3.5.0-pre2` | *2026-12-22 21:49:18* | [View Release](https://github.com/The412Banner/Bannerlator/releases/tag/3.5.0-pre2)
+- **Digger1955/dxvk-gplall** (GitHub) | Tag: `DXVK-ALL-2.6.10-1` | *2026-12-15 03:25:41* | [View Release](https://github.com/Digger1955/dxvk-all/releases/tag/DXVK-ALL-2.6.10-1)
+
+- **doitsujin/dxvk** (GitHub) | Tag: `v3.2.1` | *2026-12-08 13:38:35* | [View Release](https://github.com/doitsujin/dxvk/releases/tag/v3.2.1)
 
 - **doitsujin/dxvk** (GitHub) | Tag: `v3.2.1` | *2026-12-08 13:38:35* | [View Release](https://github.com/doitsujin/dxvk/releases/tag/v3.2.1)
 
