@@ -231,7 +231,7 @@ def fetch_releases(session: requests.Session, repo: TrackedRepo) -> list[Release
 # ──────────────────────────────────────────────────────────────────────
 
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
-GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
+GROQ_MODEL = os.getenv("GROQ_MODEL", "llama3-70b-8192")
 GROQ_MAX_TOKENS = int(os.getenv("GROQ_MAX_TOKENS", "300"))
 GROQ_TIMEOUT = int(os.getenv("GROQ_TIMEOUT", "45"))
 
@@ -269,10 +269,9 @@ def llm_summarize(repo_name: str, title: str, tag: str, body: Optional[str]) -> 
             log.warning("LLM summary failed for %s: HTTP %s - %s", repo_name, resp.status_code, resp.text[:200])
             return None
         data = resp.json()
-        log.debug("LLM raw response for %s: %s", repo_name, str(data)[:300])
         summary = data["choices"][0]["message"]["content"].strip()
         if not summary:
-            log.warning("LLM returned empty summary for %s", repo_name)
+            log.warning("LLM returned empty summary for %s | raw: %s", repo_name, str(data)[:300])
         else:
             log.info("LLM summary OK for %s: %s", repo_name, summary[:80])
         return summary
