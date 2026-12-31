@@ -166,6 +166,7 @@ def fetch_with_retry(
         try:
             resp = session.get(url, timeout=15)
             if resp.status_code == 200:
+            log.info("Telegram notification sent successfully")
                 return resp
             if 500 <= resp.status_code < 600 and attempt < retries:
                 log.warning("HTTP %s for %s, retrying in %.1fs...", resp.status_code, url, backoff)
@@ -339,6 +340,7 @@ def build_digest(updates: list[RepoUpdate]) -> str:
 
 def send_telegram(message: str) -> bool:
     if not TG_BOT_TOKEN or not TG_CHAT_ID:
+        log.info("DEBUG: TG_BOT_TOKEN=%s, TG_CHAT_ID=%s", bool(TG_BOT_TOKEN), bool(TG_CHAT_ID))
         log.info("Telegram not configured — skipping notification")
         return False
 
@@ -358,6 +360,7 @@ def send_telegram(message: str) -> bool:
     for mode in ("Markdown", None):
         resp = try_send(mode)
         if resp.status_code == 200:
+            log.info("Telegram notification sent successfully")
             return True
         if resp.status_code == 400 and mode == "Markdown":
             continue  # retry without markdown
