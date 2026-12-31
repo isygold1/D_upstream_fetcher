@@ -268,8 +268,13 @@ def llm_summarize(repo_name: str, title: str, tag: str, body: Optional[str]) -> 
         if resp.status_code != 200:
             log.warning("LLM summary failed for %s: HTTP %s - %s", repo_name, resp.status_code, resp.text[:200])
             return None
-        summary = resp.json()["choices"][0]["message"]["content"].strip()
-        log.info("LLM summary OK for %s: %s", repo_name, summary[:80])
+        data = resp.json()
+        log.debug("LLM raw response for %s: %s", repo_name, str(data)[:300])
+        summary = data["choices"][0]["message"]["content"].strip()
+        if not summary:
+            log.warning("LLM returned empty summary for %s", repo_name)
+        else:
+            log.info("LLM summary OK for %s: %s", repo_name, summary[:80])
         return summary
     except Exception as e:
         log.warning("LLM summary error for %s: %s", repo_name, e)
