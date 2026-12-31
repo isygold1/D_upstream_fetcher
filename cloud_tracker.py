@@ -260,9 +260,9 @@ def llm_summarize(repo_name: str, title: str, tag: str, body: Optional[str]) -> 
             json={
                 "model": GROQ_MODEL,
                 "max_tokens": GROQ_MAX_TOKENS,
-                "temperature": 0.2,
+                "temperature": 0.1,
                 "messages": [
-                    {"role": "system", "content": "You are a concise technical summarizer. Output ONLY the TL;DR summary (1-2 sentences). No reasoning, no meta-commentary, no repetition of instructions."},
+                    {"role": "system", "content": "You are a concise technical summarizer. Output ONLY the TL;DR summary (1-2 sentences). NEVER repeat the prompt, NEVER output reasoning, NEVER say 'We need to produce' or 'Here is the summary'. Just output the summary directly."},
                     {"role": "user", "content": "Release notes for example/repo v1.0.0 (Fix critical bug):\n\n- Fixed critical crash on startup\n- Improved performance by 20%\n\nWrite a concise TL;DR (1–2 sentences) a developer would jot in a changelog — clear enough for someone skimming to understand what changed and why it matters. No markdown. Only state what the notes actually say — do not infer or add anything."},
                     {"role": "assistant", "content": "v1.0.0 fixes a critical startup crash and improves performance by 20%."},
                     {"role": "user", "content": prompt},
