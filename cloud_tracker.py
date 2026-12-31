@@ -12,6 +12,8 @@ import json
 import time
 import logging
 import textwrap
+import html
+import re
 from dataclasses import dataclass, field, asdict
 from datetime import datetime
 from pathlib import Path
@@ -279,60 +281,104 @@ TG_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 TG_MAX_LEN = 4096
 
 
+import re
+import html
+
+def strip_html(text: str) -> str:
+    """Remove HTML tags and decode entities."""
+    # Remove img tags entirely (they're just noise in Telegram)
+    text = re.sub(r'<img[^>]*>', '', text)
+    # Remove all other tags but keep content
+    text = re.sub(r'<[^>]+>', '', text)
+    # Decode HTML entities
+    text = html.unescape(text)
+    return text
+
+
 def format_notes(body: Optional[str], max_len: int = 800) -> str:
-    """Reformat release notes for Telegram while preserving structure."""
+    """Reformat release notes for Telegram — clean, readable, no HTML/MD debris."""
     if not body:
         return "_(no release notes provided)_"
+
+    # First pass: strip HTML
+    body = strip_html(body)
 
     lines = []
     for raw in body.strip().splitlines():
         line = raw.strip()
         if not line:
             continue
+        # Headers → bold
         if line.startswith("#"):
-            line = "▪ " + line.lstrip("#").strip()
+            line = "▸ " + line.lstrip("#").strip()
+        # Bullets → clean bullets
         elif line.startswith(("- ", "* ")):
-            line = "• " + line[2:].strip()
-        # Strip Markdown chars that break Telegram parsing
-        for ch in ["**", "__", "`", "_", "[", "]", "(", ")"]:
+            line = "  • " + line[2:].strip()
+        # Numbered lists
+        elif re.match(r'^\d+\.\s', line):
+            line = "  • " + re.sub(r'^\d+\.\s*', '', line)
+        # Strip Markdown formatting chars that break Telegram
+        for ch in ["**", "__", "`", "*", "_", "[", "]", "(", ")"]:
             line = line.replace(ch, "")
-        lines.append(line)
+        # Collapse multiple spaces
+        line = re.sub(r'\s{2,}', ' ', line)
+        if line:
+            lines.append(line)
 
     text = "\n".join(lines)
     if len(text) > max_len:
-        text = textwrap.shorten(text, max_len, placeholder="\n…")
+        text = textwrap.shorten(text, max_len, placeholder="\n    …")
     return text
 
 
 def build_digest(updates: list[RepoUpdate]) -> str:
-    """Build one grouped Telegram message per run."""
+    """Build one grouped Telegram message per run — beautiful, structured, readable."""
     ts = datetime.now().strftime("%Y-%m-%d %H:%M")
-    divider = "─" * 28
-    sections = [f"📦 *Dependency Tracker*\n{ts}", divider]
+    divider = "━" * 32
+    sections = [
+        f"📦 <b>Dependency Tracker</b>",
+        f"⏰ {ts}",
+        divider,
+    ]
 
-    for u in updates:
+    for i, u in enumerate(updates, 1):
         repo = u.repo
         latest = u.latest
         backlog = u.backlog
 
-        lines = [f"🔹 *{repo.full_name}*  ·  {repo.platform.value}"]
+        # Platform badge
+        platform_badge = "🐙" if repo.platform.value == "GitHub" else "🦊"
+
+        lines = [
+            f"{platform_badge} <b>{repo.full_name}</b>",
+            f"   📍 {repo.platform.value}  ·  #{i}",
+        ]
+
         if backlog:
-            lines.append(f"   ⏫ caught up: `{backlog[0].tag}` → `{backlog[-1].tag}` ({len(backlog)} versions)")
-        lines.append(f"   ✅ latest: `{latest.tag}`  ({latest.short_date})")
+            lines.append(f"   ⏫ <i>caught up:</i> <code>{backlog[0].tag}</code> → <code>{backlog[-1].tag}</code>  <i>({len(backlog)} versions)</i>")
+
+        lines.append(f"   ✅ <b>Latest:</b> <code>{latest.tag}</code>  <i>({latest.short_date})</i>")
 
         takeaway = llm_summarize(repo.full_name, latest.title, latest.tag, latest.body)
         if takeaway:
-            lines.append(f"   📝 {takeaway}")
+            # Escape HTML in takeaway
+            takeaway = html.escape(takeaway)
+            lines.append(f"   💡 <i>{takeaway}</i>")
 
         notes = format_notes(latest.body)
         if notes != "_(no release notes provided)_":
-            lines.append("   📄 excerpt:")
+            # notes already cleaned by format_notes (HTML stripped, entities unescaped)
+            lines.append(f"   📋 <i>Excerpt:</i>")
             for nl in notes.splitlines():
-                lines.append(f"      {nl}")
+                if nl.strip():
+                    lines.append(f"      {nl}")
 
-        lines.append(f"   🔗 {latest.url}")
+        lines.append(f"   🔗 <a href=\"{latest.url}\">View Release</a>")
         sections.append("\n".join(lines))
         sections.append(divider)
+
+    # Footer
+    sections.append(f"🤖 <i>Tracked: {len(updates)} repo(s)  ·  Auto-generated</i>")
 
     return "\n".join(sections[:-1])  # drop trailing divider
 
@@ -356,14 +402,14 @@ def send_telegram(message: str) -> bool:
             payload["parse_mode"] = parse_mode
         return requests.post(url, json=payload, timeout=15)
 
-    # Try Markdown first, fall back to plain text
-    for mode in ("Markdown", None):
+    # Use HTML parse mode (cleaner, more reliable than Markdown)
+    for mode in ("HTML", None):
         resp = try_send(mode)
         if resp.status_code == 200:
             log.info("Telegram notification sent successfully")
             return True
-        if resp.status_code == 400 and mode == "Markdown":
-            continue  # retry without markdown
+        if resp.status_code == 400 and mode == "HTML":
+            continue  # retry without parse mode
         log.error("Telegram send failed: %s %s", resp.status_code, resp.text)
     return False
 
