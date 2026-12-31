@@ -233,12 +233,13 @@ def fetch_releases(session: requests.Session, repo: TrackedRepo) -> list[Release
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
 GROQ_MAX_TOKENS = int(os.getenv("GROQ_MAX_TOKENS", "300"))
-GROQ_TIMEOUT = int(os.getenv("GROQ_TIMEOUT", "25"))
+GROQ_TIMEOUT = int(os.getenv("GROQ_TIMEOUT", "45"))
 
 
 def llm_summarize(repo_name: str, title: str, tag: str, body: Optional[str]) -> Optional[str]:
     """Returns a 1-2 sentence developer-focused TL;DR, or None on failure."""
     if not GROQ_API_KEY or not body:
+        log.debug("LLM skipped for %s: no API key or no body", repo_name)
         return None
 
     prompt = (
@@ -248,6 +249,7 @@ def llm_summarize(repo_name: str, title: str, tag: str, body: Optional[str]) -> 
         "No markdown. Only state what the notes actually say — do not infer or add anything."
     )
 
+    log.info("Requesting LLM summary for %s...", repo_name)
     try:
         resp = requests.post(
             "https://api.groq.com/openai/v1/chat/completions",
@@ -264,9 +266,11 @@ def llm_summarize(repo_name: str, title: str, tag: str, body: Optional[str]) -> 
             timeout=GROQ_TIMEOUT,
         )
         if resp.status_code != 200:
-            log.warning("LLM summary failed for %s: HTTP %s", repo_name, resp.status_code)
+            log.warning("LLM summary failed for %s: HTTP %s - %s", repo_name, resp.status_code, resp.text[:200])
             return None
-        return resp.json()["choices"][0]["message"]["content"].strip()
+        summary = resp.json()["choices"][0]["message"]["content"].strip()
+        log.info("LLM summary OK for %s: %s", repo_name, summary[:80])
+        return summary
     except Exception as e:
         log.warning("LLM summary error for %s: %s", repo_name, e)
     return None
@@ -295,7 +299,7 @@ def strip_html(text: str) -> str:
     return text
 
 
-def format_notes(body: Optional[str], max_len: int = 800) -> str:
+def format_notes(body: Optional[str], max_len: int = 2000) -> str:
     """Reformat release notes for Telegram — clean, readable, no HTML/MD debris."""
     if not body:
         return "_(no release notes provided)_"
