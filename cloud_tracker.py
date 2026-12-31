@@ -261,7 +261,10 @@ def llm_summarize(repo_name: str, title: str, tag: str, body: Optional[str]) -> 
                 "model": GROQ_MODEL,
                 "max_tokens": GROQ_MAX_TOKENS,
                 "temperature": 0.2,
-                "messages": [{"role": "user", "content": prompt}],
+                "messages": [
+                    {"role": "system", "content": "You are a concise technical summarizer. Output ONLY the TL;DR summary, no reasoning, no meta-commentary."},
+                    {"role": "user", "content": prompt},
+                ],
             },
             timeout=GROQ_TIMEOUT,
         )
