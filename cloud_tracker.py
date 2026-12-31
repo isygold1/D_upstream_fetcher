@@ -269,7 +269,9 @@ def llm_summarize(repo_name: str, title: str, tag: str, body: Optional[str]) -> 
             log.warning("LLM summary failed for %s: HTTP %s - %s", repo_name, resp.status_code, resp.text[:200])
             return None
         data = resp.json()
-        summary = data["choices"][0]["message"]["content"].strip()
+        msg = data["choices"][0]["message"]
+        # Some reasoning models (like gpt-oss) put output in 'reasoning' field
+        summary = (msg.get("content") or msg.get("reasoning") or "").strip()
         if not summary:
             log.warning("LLM returned empty summary for %s | raw: %s", repo_name, str(data)[:300])
         else:
