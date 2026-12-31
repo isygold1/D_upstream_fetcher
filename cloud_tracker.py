@@ -231,7 +231,7 @@ def fetch_releases(session: requests.Session, repo: TrackedRepo) -> list[Release
 # ──────────────────────────────────────────────────────────────────────
 
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
-GROQ_MODEL = os.getenv("GROQ_MODEL", "mixtral-8x7b-32768")
+GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.1-70b-versatile")
 GROQ_MAX_TOKENS = int(os.getenv("GROQ_MAX_TOKENS", "300"))
 GROQ_TIMEOUT = int(os.getenv("GROQ_TIMEOUT", "45"))
 
