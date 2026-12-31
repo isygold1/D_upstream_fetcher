@@ -420,13 +420,17 @@ def send_telegram(message: str) -> bool:
 
 def send_digest_in_chunks(digest: str) -> None:
     """Split digest if > TG_MAX_LEN, one repo per message."""
+    log.info("send_digest_in_chunks called, digest length: %d", len(digest))
     if len(digest) <= TG_MAX_LEN:
+        log.info("Single message (<= %d chars), sending...", TG_MAX_LEN)
         send_telegram(digest)
         return
 
+    log.info("Digest > %d chars, splitting...", TG_MAX_LEN)
     # Split by repo sections (divider-separated)
-    parts = digest.split("\n" + "─" * 28 + "\n")
-    header = parts[0] + "\n" + "─" * 28
+    divider = "━" * 32
+    parts = digest.split("\n" + divider + "\n")
+    header = parts[0] + "\n" + divider
     for part in parts[1:]:
         if not part.strip():
             continue
