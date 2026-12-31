@@ -231,7 +231,7 @@ def fetch_releases(session: requests.Session, repo: TrackedRepo) -> list[Release
 # ──────────────────────────────────────────────────────────────────────
 
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
-GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.2-3b-preview")
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
 GROQ_MAX_TOKENS = int(os.getenv("GROQ_MAX_TOKENS", "300"))
 GROQ_TIMEOUT = int(os.getenv("GROQ_TIMEOUT", "45"))
 
@@ -276,11 +276,35 @@ def llm_summarize(repo_name: str, title: str, tag: str, body: Optional[str]) -> 
         data = resp.json()
         msg = data["choices"][0]["message"]
         # Some reasoning models (like gpt-oss) put output in 'reasoning' field
-        summary = (msg.get("content") or msg.get("reasoning") or "").strip()
+        raw_summary = (msg.get("content") or msg.get("reasoning") or "").strip()
+        
+        # Filter out prompt echoing (common with reasoning models)
+        prompt_echo_phrases = [
+            "we need to produce",
+            "here is the summary",
+            "tl;dr",
+            "summarizing the release notes",
+            "concise tl;dr",
+            "1-2 sentences",
+            "must only",
+            "only state what",
+        ]
+        
+        summary = raw_summary
+        lower = raw_summary.lower()
+        if any(phrase in lower for phrase in prompt_echo_phrases):
+            # This looks like prompt echoing, try to extract actual content
+            # If reasoning contains the prompt but content is empty, we have a problem
+            if not msg.get("content"):
+                log.warning("LLM returned prompt echo for %s, skipping summary", repo_name)
+                return None
+            summary = msg.get("content", "").strip()
+        
         if not summary:
             log.warning("LLM returned empty summary for %s | raw: %s", repo_name, str(data)[:300])
-        else:
-            log.info("LLM summary OK for %s: %s", repo_name, summary[:80])
+            return None
+        
+        log.info("LLM summary OK for %s: %s", repo_name, summary[:80])
         return summary
     except Exception as e:
         log.warning("LLM summary error for %s: %s", repo_name, e)
